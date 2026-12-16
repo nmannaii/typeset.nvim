@@ -29,6 +29,8 @@ local ns = vim.api.nvim_create_namespace("typeset.preview")
 ---@field blocks typeset.Block[]
 ---@field starts table<integer, integer> block index -> first preview row (0-based)
 ---@field last table<integer, typeset.Image> block index -> image shown, kept while a newer one renders
+---@field pad integer overlay: columns of padding left of the centred column
+---@field mouse? table the global <LeftMouse> mapping the preview replaced, to put back on close
 ---@field timer any uv_timer_t
 ---@field augroup integer
 local preview ---@type typeset.Preview?
@@ -165,7 +167,7 @@ function M.build()
     end
   end
   images.retain("preview", shown)
-  p.blocks, p.starts, p.last = new_blocks, starts, last
+  p.blocks, p.starts, p.last, p.pad = new_blocks, starts, last, #pad
   vim.bo[p.buf].modifiable = true
   vim.api.nvim_buf_set_lines(p.buf, 0, -1, false, lines)
   vim.bo[p.buf].modifiable = false
@@ -314,6 +316,126 @@ local function jump_heading(dir)
     if b.kind == "heading" and (dir > 0 and start > top or dir < 0 and start < top) then
       return overlay_top(start)
     end
+  end
+end
+
+--- The link under screen position `pos` (vim.fn.getmousepos()), if it is on a preview image.
+---@return string?
+local function link_at(pos)
+  local p = preview
+  if not (p and valid() and pos.winid == p.win and pos.line > 0) then
+    return
+  end
+  local row = pos.line - 1
+  local i = block_at_row(row)
+  local img = i and p.last[i]
+  if not (img and img.links and #img.links > 0) then
+    return
+  end
+  local leftcol = vim.api.nvim_win_call(p.win, vim.fn.winsaveview).leftcol
+  local col = pos.wincol - 1 + leftcol - (p.overlay and p.pad or 0)
+  local r = row - p.starts[i]
+  if col < 0 or col >= img.cols or r >= img.rows then
+    return
+  end
+  -- The middle of the clicked cell, in image pixels, against each link's area (a cell of slack
+  -- around it: a link one cell tall is easy to miss by a few pixels).
+  local cell = require("typeset.terminal").cell()
+  local x, y = (col + 0.5) * cell[1], (r + 0.5) * cell[2]
+  for _, l in ipairs(img.links) do
+    local sx, sy = cell[1] / 2, cell[2] / 2
+    if x >= l.x - sx and x <= l.x + l.w + sx and y >= l.y - sy and y <= l.y + l.h + sy then
+      return l.url
+    end
+  end
+end
+
+--- Go to heading `anchor` (a `#my-heading` link): scroll the overlay to it, or put the source
+--- cursor on it.
+local function goto_anchor(anchor)
+  local p = preview
+  local want = anchor:lower()
+  local lines = vim.api.nvim_buf_get_lines(p.src, 0, -1, false)
+  for i, b in ipairs(p.blocks) do
+    local text = b.kind == "heading" and lines[b.srow + 1] or nil
+    -- GitHub-style slug: lower case, spaces to dashes, punctuation dropped
+    local slug = text and text:gsub("^#+%s*", ""):lower():gsub("[^%w%s%-_]", ""):gsub("%s", "-")
+    if slug == want then
+      if p.overlay then
+        return overlay_top(p.starts[i])
+      end
+      local win = src_win()
+      if win then
+        vim.api.nvim_win_set_cursor(win, { b.srow + 1, 0 })
+      end
+      return
+    end
+  end
+  vim.notify("typeset: no heading #" .. anchor, vim.log.levels.WARN)
+end
+
+--- Open a link from the preview: a web link in the browser, `#heading` in this document, and a
+--- path (relative to the markdown file) in the editor.
+---@param url string
+function M.open_link(url)
+  local p = preview
+  if not p then
+    return
+  end
+  if url:match("^%a[%w+.-]*:") then -- https:, mailto:, file: …
+    return vim.ui.open(url)
+  end
+  local file, anchor = url:match("^([^#]*)#?(.*)$")
+  if file == "" then
+    return goto_anchor(anchor)
+  end
+  local dir = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(p.src), ":p:h")
+  local path = vim.fs.normalize(dir .. "/" .. vim.uri_decode(file))
+  local target = p.overlay and origin_win() or src_win()
+  if p.overlay then
+    M.close()
+  end
+  if target and vim.api.nvim_win_is_valid(target) then
+    vim.api.nvim_set_current_win(target)
+  end
+  vim.cmd.edit(vim.fn.fnameescape(path))
+  if anchor ~= "" then
+    local words = vim.fn.escape(anchor, "\\/.*$^~[]"):gsub("%-", "[ -]")
+    vim.fn.search("\\c^#\\+\\s\\+" .. words, "w")
+  end
+end
+
+--- A click on a link in the preview opens it; any other click does what it always does. Mapped
+--- globally while the preview is open: the split preview is clicked while the cursor is in the
+--- source, where a mapping local to the preview's buffer wouldn't apply.
+local function map_mouse()
+  local p = preview
+  local previous = vim.fn.maparg("<LeftMouse>", "n", false, true)
+  p.mouse = previous.lhs and previous or nil
+  vim.keymap.set("n", "<LeftMouse>", function()
+    local url = link_at(vim.fn.getmousepos())
+    if url then
+      vim.schedule(function()
+        M.open_link(url)
+      end)
+      return ""
+    end
+    -- Not on a link: whatever <LeftMouse> did before the preview opened.
+    local prev = p.mouse
+    if prev and prev.callback then
+      local r = prev.callback()
+      return prev.expr == 1 and r or ""
+    elseif prev and prev.rhs and prev.rhs ~= "" then
+      return vim.api.nvim_replace_termcodes(prev.rhs, true, true, true)
+    end
+    return "<LeftMouse>"
+  end, { expr = true, replace_keycodes = true, desc = "typeset: open the link clicked in the preview" })
+end
+
+local function unmap_mouse(p)
+  pcall(vim.keymap.del, "n", "<LeftMouse>")
+  if p.mouse then
+    vim.fn.mapset("n", false, p.mouse)
   end
 end
 
@@ -492,6 +614,7 @@ function M.open(buf, opts)
     end),
   })
   vim.keymap.set("n", "q", M.close, { buffer = pbuf, nowait = true, desc = "Close typeset preview" })
+  map_mouse()
   if overlay then
     preview.src = buf
     M.build()
@@ -509,6 +632,7 @@ function M.close()
   end
   hide_cursor(false)
   preview = nil
+  unmap_mouse(p)
   p.timer:stop()
   p.timer:close()
   images.want("preview", {})

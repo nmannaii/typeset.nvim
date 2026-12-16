@@ -84,6 +84,7 @@ Open a markdown file and run |:Typeset|. The preview opens on the right.
 - While you edit a block, the preview keeps its previous image until the new
   one is rendered, so it never flickers or shows raw text.
 - Blocks not rendered yet are shown as dimmed source text.
+- Click a link in the preview to open it (|typeset-links|).
 - Press `q` in the preview, or run |:Typeset| again, to close it.
 
 Rendered images are cached on disk (`stdpath("cache")/typeset`) by content,
@@ -109,6 +110,23 @@ Keys in the overlay:
 
 It renders and caches the same way as the split, and opening one closes the
 other.
+
+                                                               *typeset-links*
+Links ~
+
+The preview is made of images, so its text can't be selected, but its links
+can be clicked, in the split and in the overlay. The renderer reports where
+each link lands in its image, and a left click on one opens it:
+
+- a web link (`https:`, `mailto:`, ...) with |vim.ui.open()|,
+- `#heading`: that heading of the document (the overlay scrolls to it, the
+  split moves the source cursor there),
+- a path, relative to the markdown file (`notes.md`, `notes.md#heading`): in
+  the editor, in the source window (the overlay closes first).
+
+A click anywhere else does what <LeftMouse> always does. The preview maps
+<LeftMouse> globally while it is open (the split is clicked while the cursor
+is in the source) and puts back any mapping it replaced when it closes.
 
                                                               *typeset-inline*
 Inline mode ~
@@ -226,6 +244,9 @@ require("typeset").toggle([{opts}])                       *typeset.toggle()*
 require("typeset.preview").open([{buf}, {opts}])   *typeset.preview.open()*
     Open the preview for markdown buffer {buf} (default: current); with
     `{ overlay = true }` the reading overlay on it.
+
+require("typeset.preview").open_link({url})   *typeset.preview.open_link()*
+    Open {url} as a click on it in the preview would (|typeset-links|).
 
 require("typeset.preview").close()                *typeset.preview.close()*
     Close the preview.

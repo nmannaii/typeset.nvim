@@ -6,7 +6,7 @@ local renderer = require("typeset.renderer")
 local terminal = require("typeset.terminal")
 
 -- Bump when the renderer's output changes for the same input, to invalidate the disk cache.
-local CACHE_VERSION = "7"
+local CACHE_VERSION = "8" -- 8: link areas saved next to each image
 local cache_dir = vim.fn.stdpath("cache") .. "/typeset"
 
 ---@class typeset.Image
@@ -15,7 +15,15 @@ local cache_dir = vim.fn.stdpath("cache") .. "/typeset"
 ---@field path string
 ---@field cols integer
 ---@field rows integer
+---@field links typeset.Link[] clickable areas, in pixels from the image's top-left corner
 ---@field error? string
+
+---@class typeset.Link
+---@field url string
+---@field x integer
+---@field y integer
+---@field w integer
+---@field h integer
 
 ---@type table<string, typeset.Image>
 local images = {}
@@ -63,9 +71,9 @@ local function png_size(path)
   return u32(17), u32(21)
 end
 
-local function new_image(hash, path, cols, rows, err)
+local function new_image(hash, path, cols, rows, err, links)
   next_id = next_id + 1
-  local img = { id = next_id, hash = hash, path = path, cols = cols, rows = rows, error = err }
+  local img = { id = next_id, hash = hash, path = path, cols = cols, rows = rows, error = err, links = links or {} }
   images[hash] = img
   return img
 end
@@ -89,8 +97,26 @@ function M.want(owner, hashes)
   wanted[owner] = hashes
 end
 
+--- The link areas are kept next to the PNG, so an image found in the disk cache has them too.
+local function links_path(png)
+  return (png:gsub("%.png$", ".links.json"))
+end
+
+local function read_links(png)
+  local ok, lines = pcall(vim.fn.readfile, links_path(png))
+  if not ok or #lines == 0 then
+    return {}
+  end
+  local decoded, links = pcall(vim.json.decode, table.concat(lines, "\n"))
+  return decoded and type(links) == "table" and links or {}
+end
+
 local function finish(job, reply)
-  local img = new_image(job.hash, job.request.out, reply.cols or 0, reply.rows or 0, reply.error)
+  local links = type(reply.links) == "table" and reply.links or {}
+  if not reply.error and #links > 0 then
+    pcall(vim.fn.writefile, { vim.json.encode(links) }, links_path(job.request.out))
+  end
+  local img = new_image(job.hash, job.request.out, reply.cols or 0, reply.rows or 0, reply.error, links)
   if reply.error then
     vim.notify_once("typeset: " .. reply.error, vim.log.levels.WARN)
   end
@@ -171,7 +197,7 @@ function M.get(markdown, cols, on_ready, opts)
   local path = ("%s/%s.png"):format(cache_dir, hash)
   local w, h = png_size(path)
   if w then
-    return new_image(hash, path, math.ceil(w / cell[1]), math.ceil(h / cell[2])), hash
+    return new_image(hash, path, math.ceil(w / cell[1]), math.ceil(h / cell[2]), nil, read_links(path)), hash
   end
   if opts.render == false then
     return nil, hash

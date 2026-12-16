@@ -21,6 +21,9 @@ flickers.
 column, for reading. `j`/`k`, `d`/`u` and `]]`/`[[` (headings) move, `e` takes you to the source
 at the block you're reading, `q` closes. It stays bound to the buffer it was opened on.
 
+Links in the split and the overlay are clickable: web links open in your browser, `#heading`
+jumps to that heading, and a path to another markdown file opens it in the editor.
+
 ![The reading overlay: the document in a centred column over the editor](docs/screenshots/overlay.png)
 
 **Inline mode** (`:Typeset inline`, or `inline = { enabled = true }`): headings, tables and
