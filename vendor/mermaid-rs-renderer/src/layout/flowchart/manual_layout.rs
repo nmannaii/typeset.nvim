@@ -6,7 +6,9 @@ use crate::ir::{DiagramKind, Graph};
 use crate::theme::Theme;
 
 use super::super::label_placement;
-use super::super::ranking::{compute_ranks_subset, order_rank_nodes, rank_edges_for_manual_layout};
+use super::super::ranking::{
+    compute_ranks_subset, order_rank_nodes, pull_sources_to_successors, rank_edges_for_manual_layout,
+};
 use super::super::{NodeLayout, TextBlock, is_horizontal};
 use super::analysis::FlowchartRelationshipAnalysis;
 
@@ -284,6 +286,9 @@ pub(in crate::layout) fn assign_positions_manual(
     let edge_labels = edge_labels_vec;
     let rank_edges = rank_edges_for_manual_layout(graph, layout_node_ids, &layout_edges);
     let mut ranks = compute_ranks_subset(layout_node_ids, &rank_edges, &graph.node_order);
+    if graph.kind == DiagramKind::Flowchart {
+        pull_sources_to_successors(&mut ranks, &rank_edges);
+    }
     let relationship_analysis = FlowchartRelationshipAnalysis::analyze(
         graph,
         layout_node_ids,

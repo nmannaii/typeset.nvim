@@ -22,16 +22,68 @@ pub(super) fn rank_edges_for_manual_layout(
     }
 
     let mut covered: HashSet<&str> = HashSet::new();
-    for edge in &primary {
+    for edge in layout_edges.iter().filter(|edge| edge.style != crate::ir::EdgeStyle::Dotted) {
         covered.insert(edge.from.as_str());
         covered.insert(edge.to.as_str());
     }
     let min_covered = layout_node_ids.len().div_ceil(2);
     if covered.len() >= min_covered {
-        return primary;
+        // Dotted edges still rank the nodes that only they reach (a secret feeding services, a
+        // standby fed by replication): without them such nodes fall to the first rank, far
+        // from their neighbours, with long edges looping back to them.
+        let mut ranked = primary;
+        for edge in layout_edges {
+            if edge.style == crate::ir::EdgeStyle::Dotted
+                && (!covered.contains(edge.from.as_str()) || !covered.contains(edge.to.as_str()))
+            {
+                ranked.push(edge.clone());
+            }
+        }
+        return ranked;
     }
 
     layout_edges.to_vec()
+}
+
+/// Moves each node with no incoming edges to the rank just before its nearest successor, as
+/// Mermaid's ranker does: a source feeding the middle of the flow (a secret read by services
+/// deep in the graph) otherwise sits at the first rank, with long edges crossing the diagram.
+pub(super) fn pull_sources_to_successors(
+    ranks: &mut HashMap<String, usize>,
+    edges: &[crate::ir::Edge],
+) {
+    let mut has_incoming: HashSet<&str> = HashSet::new();
+    let mut successors: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in edges {
+        if edge.from == edge.to {
+            continue;
+        }
+        has_incoming.insert(edge.to.as_str());
+        successors
+            .entry(edge.from.as_str())
+            .or_default()
+            .push(edge.to.as_str());
+    }
+    let mut sources: Vec<&str> = successors
+        .keys()
+        .copied()
+        .filter(|id| !has_incoming.contains(id))
+        .collect();
+    sources.sort_unstable();
+    for id in sources {
+        let Some(&rank) = ranks.get(id) else {
+            continue;
+        };
+        let nearest = successors[id]
+            .iter()
+            .filter_map(|next| ranks.get(*next).copied())
+            .min();
+        if let Some(nearest) = nearest
+            && nearest > rank + 1
+        {
+            ranks.insert(id.to_string(), nearest - 1);
+        }
+    }
 }
 
 pub(super) fn order_rank_nodes(
@@ -646,6 +698,17 @@ mod tests {
         let cycle_max = ranks["A"].max(ranks["B"]);
         assert!(cycle_min > ranks["S"]);
         assert!(ranks["T"] > cycle_max);
+    }
+
+    #[test]
+    fn pull_sources_to_successors_moves_a_side_input_next_to_its_target() {
+        let edges = vec![edge("A", "B"), edge("B", "C"), edge("C", "D"), edge("S", "D")];
+        let nodes: Vec<String> = ["A", "B", "C", "D", "S"].iter().map(|s| s.to_string()).collect();
+        let mut ranks = compute_ranks_subset(&nodes, &edges, &HashMap::new());
+        pull_sources_to_successors(&mut ranks, &edges);
+        assert_eq!(ranks["A"], 0);
+        assert_eq!(ranks["S"], 2);
+        assert_eq!(ranks["D"], 3);
     }
 
     #[test]

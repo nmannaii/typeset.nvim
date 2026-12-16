@@ -2593,6 +2593,27 @@ flowchart LR
     }
 
     #[test]
+    fn rank_edges_keeps_dotted_edges_of_nodes_only_they_reach() {
+        let graph = Graph::new();
+        let nodes = vec![
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "S".to_string(),
+        ];
+        let edges = vec![
+            make_edge("A", "B", crate::ir::EdgeStyle::Solid),
+            make_edge("B", "C", crate::ir::EdgeStyle::Solid),
+            make_edge("A", "C", crate::ir::EdgeStyle::Dotted),
+            make_edge("S", "B", crate::ir::EdgeStyle::Dotted),
+        ];
+        let rank_edges = rank_edges_for_manual_layout(&graph, &nodes, &edges);
+        assert_eq!(rank_edges.len(), 3);
+        assert!(rank_edges.iter().any(|edge| edge.from == "S"));
+        assert!(!rank_edges.iter().any(|edge| edge.from == "A" && edge.to == "C"));
+    }
+
+    #[test]
     fn rank_edges_falls_back_when_primary_coverage_is_too_small() {
         let graph = Graph::new();
         let nodes = vec![
